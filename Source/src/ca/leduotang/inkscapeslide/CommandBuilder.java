@@ -146,9 +146,11 @@ public class CommandBuilder extends ParseTreeObjectBuilder<Command>
 	@Builds(rule = "<template>", pop = true, clean = true)
 	public SetTemplate buildTemplate(Object ... parts)
 	{
-		List<LayerOccurrence> s = (List<LayerOccurrence>) parts[0];
 		SetTemplate set = new SetTemplate();
-		set.addLayers(s);
+		if (parts.length > 0)
+		{
+			set.addLayers((List<LayerOccurrence>) parts[0]);
+		}
 		return set;
 	}
 	

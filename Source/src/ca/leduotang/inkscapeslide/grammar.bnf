@@ -18,6 +18,6 @@
 
 <instruction>  := @ <instbody> ;
 <instbody>     := <template> ;
-<template>     := template: <layers> ;
+<template>     := template: <layers> | template: ;
 
 <comment>      := ^//.*;

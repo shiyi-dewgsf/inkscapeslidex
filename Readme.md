@@ -46,6 +46,22 @@ As mentioned above, each line of the box corresponds to one page of the PDF outp
   - `%+`: in such a case, the layers are successively _added_ to the set of displayed layers. Thus in the example above, writing `%+M\d` is equivalent to the three lines `+M1`, `+M2`, `+M3`.
   - `%*`: in such a case, the layers are successively _xored_ to the set of displayed layers. Thus in the example above, writing `%*M\d` is equivalent to the three lines `*M1`, `*M1,M2`, `*M2,M3`.
 
+Template layers
+---------------
+
+Use `@template:` followed by a list of layers to include them on every subsequent slide. A new template replaces the previous one. To clear the template, leave the list empty.
+
+```
+@template: Background,Logo
+L1
+@template: Logo
+L2
+@template:
+L3
+```
+
+This produces three slides. The first shows _L1_ with _Background_ and _Logo_, the second shows _L2_ with _Logo_, and the third shows only _L3_. Template instructions do not create slides.
+
 Placeholders
 ------------
 

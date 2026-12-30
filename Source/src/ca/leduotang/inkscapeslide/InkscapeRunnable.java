@@ -108,6 +108,7 @@ public class InkscapeRunnable implements Runnable
 		int code = runner.getErrorCode();
 		if (code != 0)
 		{
+			m_outputBytes = null;
 			m_callback.error("Inkscape process returned error code " + code);
 		}
 		m_callback.done();

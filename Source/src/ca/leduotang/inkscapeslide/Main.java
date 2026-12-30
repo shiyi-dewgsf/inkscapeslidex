@@ -17,14 +17,16 @@
  */
 package ca.leduotang.inkscapeslide;
 
-import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.FileOutputStream;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.io.PrintStream;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ThreadPoolExecutor;
@@ -37,10 +39,6 @@ import javax.xml.transform.TransformerFactoryConfigurationError;
 
 import ca.leduotang.inkscapeslide.CliParser.Argument;
 import ca.leduotang.inkscapeslide.CliParser.ArgumentMap;
-import ca.uqac.lif.fs.FileSystem;
-import ca.uqac.lif.fs.FileUtils;
-import ca.uqac.lif.fs.HardDisk;
-
 import org.w3c.dom.Document;
 
 public class Main
@@ -79,7 +77,7 @@ public class Main
 	 * @throws TransformerFactoryConfigurationError
 	 * @throws Exception
 	 */
-	private static int doMain(String[] args) throws TransformerFactoryConfigurationError, Exception
+	static int doMain(String[] args) throws TransformerFactoryConfigurationError, Exception
 	{
 		int ret_code = RET_OK;
 		AnsiPrinter stderr = new AnsiPrinter(System.err);
@@ -127,43 +125,21 @@ public class Main
 		{
 			filenames.add("-"); // stdin
 		}
-		FileSystem fs = new HardDisk().open();
 
 		// Loop for each file
 		for (String filename : filenames)
 		{
-			InputStream is;
-			if (filename.compareTo("-") == 0)
+			boolean compressed = filename.toLowerCase(Locale.ROOT).endsWith(".svgz");
+			DocumentBuilder builder = DocumentBuilderFactory.newInstance().newDocumentBuilder();
+			Document doc;
+			try (InputStream raw = "-".equals(filename) ? System.in : Files.newInputStream(Path.of(filename));
+					InputStream input = compressed ? new GZIPInputStream(raw) : raw)
 			{
-				is = System.in;
-			}
-			else
-			{
-				is = fs.readFrom(filename);
-			}
-			if (is == null)
-			{
-				stderr.println("File " + filename + " not found");
-			}
-			String out_filename;
-			if (filename.endsWith("svgz"))
-			{
-				// Zipped svg, unzip first
-				GZIPInputStream gzis = new GZIPInputStream(is);
-				byte[] unzipped_bytes = FileUtils.toBytes(gzis);
-				is.close();
-				is = new ByteArrayInputStream(unzipped_bytes);
-				out_filename = filename.replace("svgz", out_format);
-			}
-			else
-			{
-				out_filename = filename.replace("svg", out_format);
+				doc = builder.parse(input);
 			}
 			ThreadPoolExecutor executor = (ThreadPoolExecutor) Executors.newFixedThreadPool(num_threads);
-			OutputStream os = fs.writeTo(out_filename);
-			DocumentBuilder builder = DocumentBuilderFactory.newInstance().newDocumentBuilder();
-			Document doc = builder.parse(is);
-			is.close();
+			// Do not open the destination until the whole slideshow has been exported.
+			ByteArrayOutputStream os = new ByteArrayOutputStream();
 			if (doc == null)
 			{
 				stderr.println("Could not parse " + filename + " as an XML document");
@@ -175,6 +151,15 @@ public class Main
 			{
 				LayerBurster s = new LayerBurster(doc);
 				Map<String,Document> layers = s.getLayers();
+				// Check all layer names before any worker starts writing.
+				for (String name : layers.keySet())
+				{
+					if (isInput(filename, Path.of(name + "." + out_format)))
+					{
+						stderr.println("Refusing to overwrite the input SVG");
+						return RET_ERROR;
+					}
+				}
 				StatusCallback status = new StatusCallback(stdout, layers.size());
 				for (Map.Entry<String,Document> e : layers.entrySet())
 				{
@@ -182,9 +167,10 @@ public class Main
 					{
 						String layer_filename = e.getKey().concat(".svg");
 						SvgPrinter printer = new SvgPrinter();
-						FileOutputStream fos = new FileOutputStream(layer_filename);
-						printer.print(e.getValue(), fos);
-						fos.close();
+						try (FileOutputStream fos = new FileOutputStream(layer_filename))
+						{
+							printer.print(e.getValue(), fos);
+						}
 					}
 					else if (out_format.compareTo("pdf") == 0 || out_format.compareTo("png") == 0)
 					{
@@ -238,10 +224,8 @@ public class Main
 				if (!executor.awaitTermination(120, TimeUnit.SECONDS))
 				{
 					executor.shutdownNow();
-					if (!executor.awaitTermination(120, TimeUnit.SECONDS))
-					{
-						stderr.println("Cannot terminate process");
-					}
+					stderr.println("Timed out exporting slides");
+					return RET_ERROR;
 				}
 			}
 			catch (InterruptedException e)
@@ -250,14 +234,25 @@ public class Main
 				executor.shutdownNow();
 				// Preserve interrupt status
 				Thread.currentThread().interrupt();
+				return RET_ERROR;
 			}
 			if (!burst)
 			{
+				if (pdfs.isEmpty())
+				{
+					stderr.println("No slides to export");
+					return RET_SYNTAX;
+				}
 				List<byte[]> output_bytes = new ArrayList<byte[]>(pdfs.size());
 				for (int slide_nb = 0; slide_nb < pdfs.size(); slide_nb++)
 				{
 					InkscapeRunnable inkr = pdfs.get(slide_nb);
 					byte[] bytes = inkr.getOutputBytes();
+					if (bytes == null || bytes.length == 0)
+					{
+						stderr.println("No output for slide " + (slide_nb + 1));
+						return RET_ERROR;
+					}
 					output_bytes.add(bytes);
 				}
 				Exporter exporter = null;
@@ -276,20 +271,51 @@ public class Main
 				else
 				{
 					stderr.println("Unsupported output format: " + out_format);
-					continue;
+					return RET_SYNTAX;
 				}
 				exporter.export(output_bytes);
 			}
-			os.close();
+			if (!burst)
+			{
+				Path target = Path.of(outputFilename(filename, out_format));
+				if (os.size() == 0 || isInput(filename, target))
+				{
+					stderr.println("Cannot safely write " + target);
+					return RET_ERROR;
+				}
+				try (OutputStream out = Files.newOutputStream(target))
+				{
+					os.writeTo(out);
+				}
+			}
 			stdout.print("\r\033[2K");
 			stdout.println("Done");
 		}
 
 		// Close everything
-		fs.close();
 		stderr.close();
 		stdout.close();
 		return ret_code;
+	}
+
+	private static boolean isInput(String filename, Path target) throws java.io.IOException
+	{
+		return !"-".equals(filename) && Files.exists(target) && Files.isSameFile(target, Path.of(filename));
+	}
+
+	/** Replace only the final SVG suffix, even when a directory contains "svg". */
+	static String outputFilename(String filename, String format)
+	{
+		if ("-".equals(filename))
+		{
+			return filename;
+		}
+		String lower = filename.toLowerCase(Locale.ROOT);
+		if (lower.endsWith(".svg") || lower.endsWith(".svgz"))
+		{
+			filename = filename.substring(0, filename.lastIndexOf('.'));
+		}
+		return filename + "." + format;
 	}
 
 	protected static CliParser setupCli()

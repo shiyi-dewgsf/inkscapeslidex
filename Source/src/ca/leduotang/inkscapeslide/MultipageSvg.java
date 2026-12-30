@@ -5,6 +5,7 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.util.List;
+import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 import javax.xml.transform.TransformerException;
@@ -19,6 +20,9 @@ import org.w3c.dom.Node;
 final class MultipageSvg
 {
 	private static final Pattern LOCAL_URL = Pattern.compile("url\\(\\s*['\"]?#", Pattern.CASE_INSENSITIVE);
+
+	private static final Pattern LENGTH = Pattern.compile(
+			"([+]?(?:[0-9]+(?:\\.[0-9]*)?|\\.[0-9]+)(?:[eE][+-]?[0-9]+)?)(px|mm|cm|in|pt|pc|)");
 
 	private MultipageSvg()
 	{
@@ -138,6 +142,10 @@ final class MultipageSvg
 		{
 			return null;
 		}
+		if (!matchesViewport(source, width, height))
+		{
+			return null;
+		}
 		Document deck = (Document) first.cloneNode(false);
 		Element root = (Element) deck.importNode(source, false);
 		root.removeAttribute("id");
@@ -196,6 +204,26 @@ final class MultipageSvg
 			}
 		}
 		return deck;
+	}
+
+	// Inkscape stretches each page to the viewport instead of preserving the
+	// margins of a differently proportioned viewBox. Compare like units only.
+	private static boolean matchesViewport(Element root, double width, double height)
+	{
+		if ((!root.hasAttribute("width") && !root.hasAttribute("height"))
+				|| "none".equals(root.getAttribute("preserveAspectRatio").trim()))
+		{
+			return true;
+		}
+		Matcher w = LENGTH.matcher(root.getAttribute("width").trim());
+		Matcher h = LENGTH.matcher(root.getAttribute("height").trim());
+		if (!w.matches() || !h.matches() || !w.group(2).equals(h.group(2)))
+		{
+			return false;
+		}
+		double sx = Double.parseDouble(w.group(1)) / width;
+		double sy = Double.parseDouble(h.group(1)) / height;
+		return sx > 0 && sy > 0 && Math.abs(sx / sy - 1) < 1e-6;
 	}
 
 	/** Keep clones, gradients and other local references on their own page. */

@@ -99,6 +99,34 @@ public class MultipageSvgTest
 	}
 
 	@Test
+	public void mismatchedViewportDoesNotStretchSlides() throws Exception
+	{
+		Document doc = slide("0 0 100 100", "");
+		Element root = doc.getDocumentElement();
+		root.setAttribute("width", "200");
+		root.setAttribute("height", "100");
+		assertNull(MultipageSvg.combine(List.of(doc, doc)));
+		root.setAttribute("preserveAspectRatio", "none");
+		assertNotNull(MultipageSvg.combine(List.of(doc, doc)));
+	}
+
+	@Test
+	public void compareOnlyKnownViewportLengthsInTheSameUnits() throws Exception
+	{
+		Document doc = slide("0 0 100 50", "");
+		Element root = doc.getDocumentElement();
+		root.setAttribute("width", "20mm");
+		assertNull(MultipageSvg.combine(List.of(doc, doc)));
+		for (String height : List.of("20mm", "10cm", "10%", "0mm"))
+		{
+			root.setAttribute("height", height);
+			assertNull(MultipageSvg.combine(List.of(doc, doc)));
+		}
+		root.setAttribute("height", "10mm");
+		assertNotNull(MultipageSvg.combine(List.of(doc, doc)));
+	}
+
+	@Test
 	public void existingPagesAreNotReplaced() throws Exception
 	{
 		for (String name : List.of("inkscape:page", "alternate:page"))

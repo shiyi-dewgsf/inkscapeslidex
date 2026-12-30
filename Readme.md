@@ -87,6 +87,9 @@ to write the complete PDF in one pass. Repeated text can share embedded fonts.
 The default is still to render slides separately and merge the PDFs.
 
 Use a single-page Inkscape source with a `viewBox` starting at `0 0`.
+If you set the page dimensions, use the same units for width and height
+and match the aspect ratio of the `viewBox` to avoid stretching. Otherwise
+the tool exports slides separately unless you set `preserveAspectRatio="none"`.
 Files with existing pages, embedded style sheets or references to local
 definitions on the SVG root use the original export path. The same fallback
 applies if Inkscape fails or returns an unexpected page count. The option is

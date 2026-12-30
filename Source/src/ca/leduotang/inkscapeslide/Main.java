@@ -18,16 +18,25 @@
 package ca.leduotang.inkscapeslide;
 
 import java.io.ByteArrayOutputStream;
-import java.io.FileOutputStream;
+import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.io.PrintStream;
+import java.nio.channels.Channels;
+import java.nio.channels.FileChannel;
 import java.nio.file.Files;
+import java.nio.file.LinkOption;
 import java.nio.file.Path;
+import java.nio.file.StandardCopyOption;
+import java.nio.file.StandardOpenOption;
+import java.nio.file.attribute.PosixFileAttributeView;
+import java.nio.file.attribute.PosixFilePermission;
+import java.nio.file.attribute.PosixFilePermissions;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
@@ -154,7 +163,7 @@ public class Main
 				// Check all layer names before any worker starts writing.
 				for (String name : layers.keySet())
 				{
-					if (isInput(filename, Path.of(name + "." + out_format)))
+					if (isInput(filenames, Path.of(name + "." + out_format)))
 					{
 						stderr.println("Refusing to overwrite the input SVG");
 						return RET_ERROR;
@@ -167,9 +176,16 @@ public class Main
 					{
 						String layer_filename = e.getKey().concat(".svg");
 						SvgPrinter printer = new SvgPrinter();
-						try (FileOutputStream fos = new FileOutputStream(layer_filename))
+						ByteArrayOutputStream layer = new ByteArrayOutputStream();
+						printer.print(e.getValue(), layer);
+						try
 						{
-							printer.print(e.getValue(), fos);
+							publish(Path.of(layer_filename), layer::writeTo);
+						}
+						catch (IOException ex)
+						{
+							stderr.println("Cannot write " + layer_filename + ": " + ex.getMessage());
+							return RET_ERROR;
 						}
 					}
 					else if (out_format.compareTo("pdf") == 0 || out_format.compareTo("png") == 0)
@@ -236,6 +252,10 @@ public class Main
 				Thread.currentThread().interrupt();
 				return RET_ERROR;
 			}
+			if (burst && pdfs.stream().anyMatch(r -> r.getOutputBytes() == null))
+			{
+				return RET_ERROR;
+			}
 			if (!burst)
 			{
 				if (pdfs.isEmpty())
@@ -278,14 +298,19 @@ public class Main
 			if (!burst)
 			{
 				Path target = Path.of(outputFilename(filename, out_format));
-				if (os.size() == 0 || isInput(filename, target))
+				if (os.size() == 0 || isInput(filenames, target))
 				{
 					stderr.println("Cannot safely write " + target);
 					return RET_ERROR;
 				}
-				try (OutputStream out = Files.newOutputStream(target))
+				try
 				{
-					os.writeTo(out);
+					publish(target, os::writeTo);
+				}
+				catch (IOException e)
+				{
+					stderr.println("Cannot write " + target + ": " + e.getMessage());
+					return RET_ERROR;
 				}
 			}
 			stdout.print("\r\033[2K");
@@ -298,9 +323,80 @@ public class Main
 		return ret_code;
 	}
 
-	private static boolean isInput(String filename, Path target) throws java.io.IOException
+	@FunctionalInterface
+	interface OutputWriter
 	{
-		return !"-".equals(filename) && Files.exists(target) && Files.isSameFile(target, Path.of(filename));
+		void writeTo(OutputStream out) throws IOException;
+	}
+
+	/** Replace one completed output without truncating an existing file or its aliases. */
+	static void publish(Path target, OutputWriter contents) throws IOException
+	{
+		boolean existing = !Files.notExists(target, LinkOption.NOFOLLOW_LINKS);
+		Path dir = target.toAbsolutePath().getParent();
+		boolean posix = Files.getFileAttributeView(dir, PosixFileAttributeView.class) != null;
+		Set<PosixFilePermission> permissions = null;
+		if (existing)
+		{
+			if (!Files.isRegularFile(target, LinkOption.NOFOLLOW_LINKS))
+			{
+				throw new IOException("Expected a regular file");
+			}
+			if (posix)
+			{
+				permissions = Files.getPosixFilePermissions(target, LinkOption.NOFOLLOW_LINKS);
+				if (!permissions.contains(PosixFilePermission.OWNER_WRITE)
+						&& !permissions.contains(PosixFilePermission.GROUP_WRITE)
+						&& !permissions.contains(PosixFilePermission.OTHERS_WRITE))
+				{
+					throw new IOException("Read-only output file");
+				}
+			}
+			// A rename only needs directory access. Check file access without truncation.
+			try (FileChannel ignored = FileChannel.open(target, StandardOpenOption.WRITE, LinkOption.NOFOLLOW_LINKS))
+			{
+				// No writes to the existing file.
+			}
+		}
+		// For new outputs, apply the same umask as a normal file creation.
+		Path temp = posix && !existing
+				? Files.createTempFile(dir, ".inkscapeslide-", ".tmp",
+						PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rw-rw-rw-")))
+				: Files.createTempFile(dir, ".inkscapeslide-", ".tmp");
+		try
+		{
+			try (FileChannel channel = FileChannel.open(temp, StandardOpenOption.WRITE, LinkOption.NOFOLLOW_LINKS))
+			{
+				contents.writeTo(Channels.newOutputStream(channel));
+				if (permissions != null)
+				{
+					Files.setPosixFilePermissions(temp, permissions);
+				}
+				channel.force(true);
+			}
+			// Do not fall back to an in-place write on filesystems without atomic moves.
+			Files.move(temp, target, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
+		}
+		finally
+		{
+			Files.deleteIfExists(temp);
+		}
+	}
+
+	static boolean isInput(List<String> filenames, Path target) throws IOException
+	{
+		if (!Files.exists(target))
+		{
+			return false;
+		}
+		for (String filename : filenames)
+		{
+			if (!"-".equals(filename) && Files.isSameFile(target, Path.of(filename)))
+			{
+				return true;
+			}
+		}
+		return false;
 	}
 
 	/** Replace only the final SVG suffix, even when a directory contains "svg". */
